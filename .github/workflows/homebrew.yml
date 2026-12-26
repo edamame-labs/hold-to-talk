@@ -1,0 +1,70 @@
+name: Update Homebrew
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency: hold-to-talk-homebrew
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  update:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      # Read the latest published ZIP so retrying an old run cannot roll back the tap.
+      - name: Prepare cask from published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er '.tag_name' <<<"$release")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          file="HoldToTalk-$tag.zip"
+          grep -Fq "<sparkle:version>$version</sparkle:version>" docs/appcast.xml
+          digest=$(jq -er --arg file "$file" '.assets[] | select(.name == $file) | .digest' <<<"$release")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download "$tag" --pattern "$file" --dir "$RUNNER_TEMP"
+          echo "${digest#sha256:}  $RUNNER_TEMP/$file" | sha256sum --check
+          sed "s/TMPL_VERSION/$version/g; s/TMPL_SHA256/${digest#sha256:}/g" Casks/holdtotalk.rb > "$RUNNER_TEMP/holdtotalk.rb"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Authenticate as Edamame Hold To Talk Releases
+        id: tap
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23lioY9chlE6daHSVR
+          owner: edamame-labs
+          repositories: homebrew-tap
+          permission-contents: write
+
+      - name: Update only the Hold To Talk cask
+        env:
+          GH_TOKEN: ${{ steps.tap.outputs.token }}
+        run: |
+          set -euo pipefail
+          repo=edamame-labs/homebrew-tap
+          gh api installation/repositories | jq -e --arg repo "$repo" '.total_count == 1 and .repositories[0].full_name == $repo'
+          gh api "repos/$repo" | jq -e '.permissions.push == true'
+          path="repos/$repo/contents/Casks/holdtotalk.rb"
+          current=$(gh api "$path")
+          if jq -r .content <<<"$current" | base64 -d | cmp -s - "$RUNNER_TEMP/holdtotalk.rb"; then
+            echo "Homebrew already matches $VERSION"
+            exit 0
+          fi
+          gh api --method PUT "$path" -f message="Update holdtotalk to $VERSION" \
+            -f sha="$(jq -er .sha <<<"$current")" \
+            -f content="$(base64 -w0 "$RUNNER_TEMP/holdtotalk.rb")" --jq .commit.html_url
