@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 /// Inserts text at the focused caret.
 enum TextInserter {
@@ -57,6 +58,7 @@ enum TextInserter {
     private enum StrategyOutcome {
         case success
         case tentative
+        case secureInput
         case fail
     }
 
@@ -102,21 +104,14 @@ enum TextInserter {
         attempts.append("app=\(bundleID)")
         attempts.append("profile=\(profile.name)")
         attempts.append("PostEvent: \(checkPostEventAccess() ? "yes" : "no")")
-        let secureInputActive = isSecureInputActive()
-        attempts.append("secureInput=\(secureInputActive ? "on" : "off")")
-        if secureInputActive {
-            attempts.append("blocked=secureInput")
-            return InsertReport(
-                success: false,
-                confirmed: false,
-                method: nil,
-                attempts: attempts,
-                failureReason: .secureInput
-            )
-        }
 
         for pass in 0..<max(1, profile.passes) {
             for strategy in profile.order {
+                // Focus can change between attempts. Never fall back to paste
+                // after a protected field interrupts simulated typing.
+                if isSecureInputActive() {
+                    return blockedBySecureInput(attempts: attempts)
+                }
                 switch run(
                     strategy: strategy,
                     text: text,
@@ -131,6 +126,8 @@ enum TextInserter {
                         attempts: attempts,
                         failureReason: nil
                     )
+                case .secureInput:
+                    return blockedBySecureInput(attempts: attempts)
                 case .tentative:
                     attempts.append("pass\(pass + 1):\(strategy.rawValue)=tentative")
                     return InsertReport(
@@ -182,13 +179,13 @@ enum TextInserter {
     ) -> StrategyOutcome {
         switch strategy {
         case .keycodeTyping:
-            return insertViaKeycodeTyping(text, charDelayMicros: typingCharDelayMicros) ? .tentative : .fail
+            return insertViaKeycodeTyping(text, charDelayMicros: typingCharDelayMicros)
         case .unicodeChunked:
-            return insertViaUnicodeChunks(text, charDelayMicros: typingCharDelayMicros) ? .tentative : .fail
+            return insertViaUnicodeChunks(text, charDelayMicros: typingCharDelayMicros)
         case .syntheticTyping:
-            return insertViaSyntheticTyping(text, charDelayMicros: typingCharDelayMicros) ? .tentative : .fail
+            return insertViaSyntheticTyping(text, charDelayMicros: typingCharDelayMicros)
         case .clipboardPaste:
-            return insertViaClipboardPaste(text) ? .tentative : .fail
+            return insertViaClipboardPaste(text)
         }
     }
 
@@ -236,15 +233,16 @@ enum TextInserter {
         )
     }
 
-    private static func insertViaSyntheticTyping(_ text: String, charDelayMicros: useconds_t) -> Bool {
+    private static func insertViaSyntheticTyping(_ text: String, charDelayMicros: useconds_t) -> StrategyOutcome {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
-            return false
+            return .fail
         }
         for scalar in text.unicodeScalars {
+            guard !IsSecureEventInputEnabled() else { return .secureInput }
             var utf16Units = Array(String(scalar).utf16)
             guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                return false
+                return .fail
             }
             keyDown.keyboardSetUnicodeString(stringLength: utf16Units.count, unicodeString: &utf16Units)
             keyUp.keyboardSetUnicodeString(stringLength: utf16Units.count, unicodeString: &utf16Units)
@@ -254,19 +252,20 @@ enum TextInserter {
                 usleep(charDelayMicros)
             }
         }
-        return true
+        return .tentative
     }
 
-    private static func insertViaKeycodeTyping(_ text: String, charDelayMicros: useconds_t) -> Bool {
+    private static func insertViaKeycodeTyping(_ text: String, charDelayMicros: useconds_t) -> StrategyOutcome {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
-            return false
+            return .fail
         }
 
         for ch in text {
+            guard !IsSecureEventInputEnabled() else { return .secureInput }
             if let entry = keyMap[ch] {
                 guard let down = CGEvent(keyboardEventSource: source, virtualKey: entry.keyCode, keyDown: true),
                       let up = CGEvent(keyboardEventSource: source, virtualKey: entry.keyCode, keyDown: false) else {
-                    return false
+                    return .fail
                 }
                 down.flags = entry.flags
                 up.flags = entry.flags
@@ -277,7 +276,7 @@ enum TextInserter {
                 var utf16Units = Array(String(ch).utf16)
                 guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                       let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                    return false
+                    return .fail
                 }
                 down.keyboardSetUnicodeString(stringLength: utf16Units.count, unicodeString: &utf16Units)
                 up.keyboardSetUnicodeString(stringLength: utf16Units.count, unicodeString: &utf16Units)
@@ -286,17 +285,17 @@ enum TextInserter {
             }
             if charDelayMicros > 0 { usleep(charDelayMicros) }
         }
-        return true
+        return .tentative
     }
 
-    private static func insertViaUnicodeChunks(_ text: String, charDelayMicros: useconds_t) -> Bool {
+    private static func insertViaUnicodeChunks(_ text: String, charDelayMicros: useconds_t) -> StrategyOutcome {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
-            return false
+            return .fail
         }
 
         // Mirrors proven text expanders: send unicode in bounded chunks to avoid truncation/ignore cases.
         let utf16 = Array(text.utf16)
-        guard !utf16.isEmpty else { return false }
+        guard !utf16.isEmpty else { return .fail }
         let chunkSize = 20
 
         // If shift is physically held, injected unicode can behave unpredictably.
@@ -313,12 +312,13 @@ enum TextInserter {
 
         var index = 0
         while index < utf16.count {
+            guard !IsSecureEventInputEnabled() else { return .secureInput }
             let end = min(index + chunkSize, utf16.count)
             var chunk = Array(utf16[index..<end])
 
             guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: carrierKey, keyDown: true),
                   let keyUp = CGEvent(keyboardEventSource: source, virtualKey: carrierKey, keyDown: false) else {
-                return false
+                return .fail
             }
             // Unicode payload on keyDown only.
             keyDown.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
@@ -334,10 +334,10 @@ enum TextInserter {
             }
             index = end
         }
-        return true
+        return .tentative
     }
 
-    private static func insertViaClipboardPaste(_ text: String) -> Bool {
+    private static func insertViaClipboardPaste(_ text: String) -> StrategyOutcome {
         let pasteboard = NSPasteboard.general
         let originalChangeCount = pasteboard.changeCount
 
@@ -350,6 +350,8 @@ enum TextInserter {
             return SavedItem(types: pairs)
         } ?? []
 
+        // Materializing other apps' pasteboard data can take time.
+        guard !IsSecureEventInputEnabled() else { return .secureInput }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let insertionChangeCount = pasteboard.changeCount
@@ -358,7 +360,7 @@ enum TextInserter {
         guard let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: 0x09, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: 0x09, keyDown: false) else {
             restoreClipboard(pasteboard, items: savedItems)
-            return false
+            return .fail
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
@@ -378,7 +380,7 @@ enum TextInserter {
         } else {
             debugLog("[holdtotalk] Clipboard changed during paste insertion; leaving current clipboard untouched. originalChangeCount=\(originalChangeCount)")
         }
-        return true
+        return .tentative
     }
 
     private struct SavedItem {
@@ -404,14 +406,35 @@ enum TextInserter {
         let flags: CGEventFlags
     }
 
-    /// Returns whether secure event input is active (e.g. password fields).
-    /// Uses CGEventSource instead of dlopen(Carbon) so it works inside the App Store sandbox.
-    private static func isSecureInputActive() -> Bool {
-        // When secure input is enabled by another process, CGEventSource creation
-        // for .combinedSessionState fails (returns nil) — use that as the signal.
-        // Additionally, a suppression interval of 0 indicates secure input is active.
-        guard let src = CGEventSource(stateID: .combinedSessionState) else { return true }
-        return src.localEventsSuppressionInterval == 0
+    private static func blockedBySecureInput(attempts: [String]) -> InsertReport {
+        InsertReport(success: false, confirmed: false, method: nil,
+                     attempts: attempts + ["blocked=secureInput"], failureReason: .secureInput)
+    }
+
+    static func isSecureInputActive(
+        secureEventInput: () -> Bool = { IsSecureEventInputEnabled() },
+        focusedSubrole: () -> String? = focusedElementSubrole
+    ) -> Bool {
+        secureEventInput() || focusedSubrole() == kAXSecureTextFieldSubrole
+    }
+
+    // AX is supplemental. Some apps expose no focused element and PostEvent
+    // permission alone does not guarantee AX access. Never read the field value.
+    private static func focusedElementSubrole() -> String? {
+        guard AXIsProcessTrusted(),
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let element = focused as! AXUIElement // CF type checked above.
+        AXUIElementSetMessagingTimeout(element, 0.1)
+        var subrole: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success else {
+            return nil
+        }
+        return subrole as? String
     }
 
     private static let keyMap: [Character: KeyEntry] = [

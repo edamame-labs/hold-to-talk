@@ -31,18 +31,12 @@ let package = Package(
             resources: [
                 .copy("Resources/silero_vad.onnx"),
             ],
-            cSettings: [
-                .headerSearchPath("../../Frameworks/sherpa_onnx.xcframework/macos-arm64_x86_64/Headers"),
-            ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(
             name: "TranscribeCmd",
             dependencies: ["sherpa_onnx"],
             path: "Sources/TranscribeCmd",
-            cSettings: [
-                .headerSearchPath("../../Frameworks/sherpa_onnx.xcframework/macos-arm64_x86_64/Headers"),
-            ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .binaryTarget(
