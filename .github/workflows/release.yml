@@ -71,7 +71,8 @@ jobs:
         env:
           SIGNING_IDENTITY: ${{ secrets.DEVELOPER_ID_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Independent of the App Store provisioning profiles and identities.
+          APPLE_TEAM_ID: ${{ secrets.DEVELOPER_ID_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           expected="Developer ID Application: Edamame Labs LLC ($APPLE_TEAM_ID)"
