@@ -58,7 +58,10 @@ jobs:
           set -euo pipefail
           repo=edamame-labs/homebrew-tap
           gh api installation/repositories | jq -e --arg repo "$repo" '.total_count == 1 and .repositories[0].full_name == $repo'
-          gh api "repos/$repo" | jq -e '.permissions.push == true'
+          # Installation tokens can omit permissions.push in repository metadata.
+          # Test the receive-pack endpoint without creating a branch or commit.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --dry-run "https://github.com/$repo.git" HEAD:refs/heads/hold-to-talk-access-check
           path="repos/$repo/contents/Casks/holdtotalk.rb"
           current=$(gh api "$path")
           if jq -r .content <<<"$current" | base64 -d | cmp -s - "$RUNNER_TEMP/holdtotalk.rb"; then
