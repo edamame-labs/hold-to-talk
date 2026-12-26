@@ -1,81 +1,27 @@
-# Release
+# Direct releases
 
-Direct distribution is handled by `.github/workflows/release.yml`.
+Use the Edamame Labs LLC Developer ID for direct distribution. Keep signing material in the company Hold To Talk vault and GitHub Actions secrets. Never print secret values or distribute an ad-hoc build.
+The separate App Store upload workflow is disabled. Its legacy personal signing configuration is unsuitable for company releases.
 
-## Preflight
+## Preflight and publish
 
-1. Confirm a clean branch or understand all local changes:
-   ```bash
-   git status --short --branch
-   ```
-2. Confirm the next semantic version from tags:
-   ```bash
-   git tag --sort=-version:refname | head
-   git rev-list --count vX.Y.Z..HEAD
-   ```
-3. Update `Resources/Info.plist` `CFBundleShortVersionString` and `CFBundleVersion`.
-4. Run:
-   ```bash
-   swift test
-   make build
-   APP_STORE=1 make build
-   ```
-
-## Direct Release
-
-Only release when explicitly requested.
+1. Verify the requested version against tags, published releases, and running workflows. Confirm the intended commit is on remote `main`.
+2. Run `swift test`, `make build`, and `APP_STORE=1 make build`. These local builds check assembly only.
+3. For an explicitly requested release, replace X.Y.Z with the numeric version. Use one trigger. A pushed version tag also starts Release.
 
 ```bash
-git add ...
-git commit -m "Prepare release X.Y.Z"
-git push origin main
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
+gh workflow run release.yml --ref main -f version=X.Y.Z
+gh run list --workflow release.yml --limit 3 --json databaseId,headSha,status,conclusion,url
+gh run watch "${RUN_ID:?Set RUN_ID to the matching release run ID}" --interval 20 --exit-status
 ```
 
-Watch the release workflow:
+Release stamps the version, signs and notarizes the app and DMG, checks the company identity, publishes GitHub assets, signs the Sparkle update, and commits the metadata to main.
+If a later step fails, inspect already published assets before retrying. Avoid rebuilding a published version.
 
-```bash
-gh run list --limit 10 --json databaseId,name,status,conclusion,headBranch,url
-gh run watch <release-run-id> --interval 20 --exit-status
-```
+## Verify delivery
 
-The workflow:
-
-- runs tests
-- stamps version
-- imports Developer ID signing certificate
-- runs `make release`
-- notarizes app and DMG
-- creates versioned ZIP/DMG and stable `HoldToTalk.dmg`
-- updates the Homebrew tap
-- generates `docs/appcast.xml`
-- commits release metadata back to `main`
-
-## Post-Release Verification
-
-```bash
-gh release view vX.Y.Z --json tagName,url,isDraft,isPrerelease,publishedAt,assets
-gh api repos/Edamame-Labs/homebrew-tap/contents/Casks/holdtotalk.rb --jq '.content' | base64 --decode
-git fetch origin main --tags
-git pull --ff-only origin main
-curl -fsSL 'https://holdtotalk.ai/appcast.xml?release-check=X.Y.Z'
-```
-
-Confirm:
-
-- latest GitHub Release is not draft or prerelease
-- assets include versioned ZIP, versioned DMG, and stable `HoldToTalk.dmg`
-- Homebrew cask version and SHA match the ZIP
-- `docs/appcast.xml` and served appcast point to the released ZIP
-- local `main` includes the workflow's release metadata commit
-
-## Appcast URL
-
-The Sparkle feed is served at:
-
-```text
-https://holdtotalk.ai/appcast.xml
-```
-
-Keep `Resources/Info.plist`, `docs/appcast.xml`, and `.github/workflows/release.yml` aligned.
+- Inspect `gh release view vX.Y.Z --json tagName,url,isDraft,isPrerelease,publishedAt,assets`. Check the versioned ZIP, versioned DMG, and identical stable `HoldToTalk.dmg` against published hashes.
+- Extract the ZIP with `ditto -x -k`. Run `APPLE_TEAM_ID=GTVCCYH793 bash scripts/verify-company-signature.sh "<path>/Hold To Talk.app"` and `xcrun stapler validate` on both the app and DMG.
+- Fetch main and tags. Fast-forward a clean local main when appropriate. Compare `docs/appcast.xml` with `https://holdtotalk.ai/appcast.xml` and verify version, URL, length, and ZIP signature against the embedded public key.
+- Check `gh run list --workflow homebrew.yml` separately. After Release succeeds, Update Homebrew uses the company GitHub App and workload federation. Confirm the version and ZIP SHA-256 in `edamame-labs/homebrew-tap/Casks/holdtotalk.rb`.
+- If only the tap failed, retry `gh workflow run homebrew.yml --ref main` and watch that run. It uses the latest published release. Keep the workflow path and main branch aligned with the app's trust policy.

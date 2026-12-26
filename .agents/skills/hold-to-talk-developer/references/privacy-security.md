@@ -4,7 +4,7 @@
 
 - Local transcription is the default.
 - Cloud features are opt-in and use the user's provider keys.
-- There are no Hold to Talk servers. Provider requests go directly from the app to OpenAI-compatible or Anthropic endpoints.
+- There are no Hold To Talk servers. Provider requests go directly from the app to OpenAI-compatible or Anthropic endpoints.
 - Transcript-like content must stay out of diagnostics.
 
 ## Secrets

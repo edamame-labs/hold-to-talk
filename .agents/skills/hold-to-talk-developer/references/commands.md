@@ -1,60 +1,28 @@
-# Commands
+# Development and verification
 
-Run from the repo root.
+Run commands from the repository root on Apple Silicon with macOS 15 or newer.
 
-## Build And Test
+| Task | Command |
+| --- | --- |
+| Prepare native frameworks on a fresh checkout | `make setup` |
+| Compile Swift targets | `swift build` |
+| Launch a debug bundle with onboarding controls | `make run` |
+| Run the full test suite | `swift test` |
+| Check release bundle assembly | `make build` |
+| Check App Store conditionals and Sparkle exclusion | `APP_STORE=1 make build` |
+| Check documentation edits | `git diff --check` |
 
-```bash
-make setup
-swift build
-swift build -c release
-swift test
-make build
-APP_STORE=1 make build
-make verify
-```
+Both build variants use the same bundle path. Inspect each before building the next.
+The end-to-end Superwhisper S1-mini tests skip when weights are absent. Report any skipped coverage.
 
-Use `make build` when runtime bundle layout matters. Plain `swift build` does not assemble a full `.app` or copy/sign Sparkle.
+## Permission testing
 
-## Local Run And Install
-
-```bash
-make run
-make install
-```
-
-`make run` creates a debug app bundle and opens it. Debug-only launch flags are available with `swift run HoldToTalk -- --reset-onboarding`, `--onboarding-step N`, and `--skip-permissions`.
-
-## Reset And Permission Testing
+Use debug Skip Permissions for layout work. To test actual grants, check the installed version and signing identity first.
+If installation is requested, use the stable company identity.
 
 ```bash
-make permissions-reset
-make test-reset
-make uninstall
-make fresh-install
+SIGNING_IDENTITY="Developer ID Application: Edamame Labs LLC (GTVCCYH793)" make install
 ```
 
-Use `make fresh-install` for the common local loop: uninstall, clear app state, reset TCC permissions, rebuild, and reinstall.
-
-If `/Applications/Hold To Talk.app` is not writable by the current user, rerun the reset path with:
-
-```bash
-sudo APP_USER=$USER bash scripts/reset-fresh-test.sh --yes
-```
-
-The reset script covers:
-
-- `/Applications/Hold To Talk.app`
-- `~/Applications/Hold To Talk.app`
-- app preferences, caches, logs, saved state
-- sandbox container data
-- downloaded speech models
-- TCC Microphone, Accessibility, and PostEvent permissions
-
-## Verification Scope
-
-- Docs-only: usually `git diff --check`.
-- Swift logic: `swift test`.
-- Bundle/resources/Sparkle: `make build`.
-- App Store conditional path: `APP_STORE=1 make build`.
-- Release prep: run local tests/builds and then monitor GitHub Actions.
+An ad-hoc install can invalidate the notarized app's grants. For stale permissions after a move or update, test removal and re-addition through the recovery UI.
+Only reset grants with `make permissions-reset` when requested. A full `make fresh-install` also removes installations, preferences, and downloaded models before reinstalling. Set the same signing identity for that command.

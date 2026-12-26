@@ -1,49 +1,14 @@
-# Architecture
+# Troubleshooting map
 
-Hold to Talk is a SwiftPM macOS app. There is no Xcode project.
+Start in `Sources/HoldToTalk/`. Search `Tests/HoldToTalkTests/` for the affected helper or behavior.
+The repository's [architecture guide](../../../../AGENTS.md#architecture) lists component responsibilities.
 
-## Important Paths
-
-- `Package.swift`: SwiftPM targets and Sparkle conditional dependency.
-- `Makefile`: build, install, package, release, and reset shortcuts.
-- `Sources/HoldToTalk/`: app target.
-- `Sources/TranscribeCmd/`: CLI transcription/evaluation harness.
-- `Tests/HoldToTalkTests/`: XCTest and Swift Testing coverage.
-- `Resources/`: Info.plist, entitlements, icons, privacy manifest, release resources.
-- `docs/`: GitHub Pages site and Sparkle appcast.
-- `Casks/holdtotalk.rb`: template consumed by the release workflow for Homebrew tap updates.
-- `.github/workflows/`: CI, direct release, and App Store release workflows.
-
-## Main Pipeline
-
-```text
-HotkeyManager
-  -> DictationEngine.beginRecording()
-    -> AudioRecorder.start()
-  -> DictationEngine.endRecording()
-    -> AudioRecorder.stop() -> 16 kHz mono Float audio
-    -> Transcriber OR CloudTranscriber
-    -> TextCleanup OR CloudTextCleanup
-    -> TextInserter
-    -> target app
-```
-
-## Component Ownership
-
-- `HoldToTalkApp.swift`: app scene, menu bar status, onboarding/settings windows, install prompt, launch-at-login migration, Sparkle wiring.
-- `DictationEngine.swift`: main `@MainActor` state machine, permission snapshots, hotkey lifecycle, transcriber warmup.
-- `HotkeyManager.swift`: Carbon hotkeys for regular shortcuts, AppKit modifier monitoring for bare modifiers.
-- `AudioRecorder.swift`: AVAudioEngine capture, level callback, resampling, buffer zeroing.
-- `Transcriber.swift`: sherpa-onnx recognizer, VAD segmentation, silence trimming, normalization, deduplication, hotwords.
-- `CloudTranscriber.swift`: OpenAI-compatible `/audio/transcriptions` calls.
-- `TextCleanup.swift`: Apple Intelligence cleanup guarded by availability.
-- `CloudTextCleanup.swift`: OpenAI/Anthropic cleanup with fallback to raw text.
-- `CloudProvider.swift`: cloud URL validation and ephemeral `URLSession`.
-- `TextInserter.swift`: secure-input checks, target app focus, CGEvent insertion, clipboard paste.
-- `ModelManager.swift`: model download, checksum validation, extraction, delete/status.
-- `OnboardingView.swift`: install, permission, model/cloud, cleanup, and hotkey wizard.
-- `SettingsView.swift`: provider/key/model/hotkey/cleanup/update/logging controls.
-- `SystemSettingsHelper.swift`: microphone/PostEvent helpers and stable-code-identity behavior.
-- `OnboardingResetHelper.swift`: UserDefaults keys and onboarding reset/resume state.
-- `DebugLog.swift`: local diagnostic logging with transcript redaction.
-- `KeychainHelper.swift`: API key storage under service `com.holdtotalk.apikeys`.
+| Symptom | Trace | Check |
+| --- | --- | --- |
+| Shortcut stops after an update | HoldToTalkApp → OnboardingResetHelper → DictationEngine → HotkeyManager | Check version and path changes, code identity, permission snapshots, and stale-grant recovery. Test regular and modifier-only keys. |
+| Audio quality drops while idle | AudioInputDevice → AudioRecorder | Check the system input, Bluetooth prewarming guard, and device changes during recording. |
+| Missing or repeated words | DictationEngine → Transcriber or CloudTranscriber | Separate capture and silence detection from recognition, normalization, and deduplication. |
+| Cleanup changes the wrong language | DictationLanguageMode → CleanupProvider → DictationEngine | Check stored preferences and runtime eligibility for Superwhisper S1-mini. Preserve the original transcript on failure. |
+| Text appears in the wrong app | DictationEngine → TextInserter | Check focus restoration, secure input, and clipboard restoration without logging dictated text. |
+| Bundle fails to launch | Package.swift → Makefile → bundle contents | Verify llama.framework in both variants, Sparkle only in direct builds, and the runtime resource paths. |
+| Updates are missing | HoldToTalkApp → AppUpdateDriver → appcast | Compare the installed version and public key with the published feed and ZIP. |
