@@ -88,6 +88,7 @@ final class DictationEngine: ObservableObject {
     private var didStart = false
     private var recordingTargetAppPID: pid_t?
     private var recordingTargetBundleID: String?
+    private var recordingFocus: DictationFocus?
     private var axPollTask: Task<Void, Never>?
     private var activationObserver: NSObjectProtocol?
     private var transcriberWarmupTask: Task<Void, Never>?
@@ -307,6 +308,7 @@ final class DictationEngine: ObservableObject {
         lastError = nil
         recordingTargetAppPID = nil
         recordingTargetBundleID = nil
+        recordingFocus = nil
         transcriber = nil
         completedWarmup = false
 
@@ -384,6 +386,7 @@ final class DictationEngine: ObservableObject {
             recordingLevel = 0
             recordingTargetAppPID = nil
             recordingTargetBundleID = nil
+            recordingFocus = nil
             lastError = "Previous dictation cancelled."
         }
         beginRecording()
@@ -405,11 +408,12 @@ final class DictationEngine: ObservableObject {
 
     private func cancelActiveRecording() {
         guard state == .recording else { return }
-        _ = recorder.stop()
+        recorder.stop(discard: true)
         state = .idle
         recordingLevel = 0
         recordingTargetAppPID = nil
         recordingTargetBundleID = nil
+        recordingFocus = nil
     }
 
     private func beginRecording() {
@@ -420,8 +424,10 @@ final class DictationEngine: ObservableObject {
         if !hasPostEvent {
             debugLog("[holdtotalk] PostEvent (keyboard access) not granted -- text insertion will be blocked by macOS.")
         }
-        recordingTargetAppPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        recordingTargetBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let target = NSWorkspace.shared.frontmostApplication
+        recordingTargetAppPID = target?.processIdentifier
+        recordingTargetBundleID = target?.bundleIdentifier
+        recordingFocus = recordingTargetAppPID.map { DictationFocus.capture(pid: $0) }
         debugLog("[holdtotalk] Recording target: \(recordingTargetBundleID ?? "nil")")
         state = .recording
         recordingLevel = 0
@@ -438,6 +444,7 @@ final class DictationEngine: ObservableObject {
             recordingLevel = 0
             recordingTargetAppPID = nil
             recordingTargetBundleID = nil
+            recordingFocus = nil
             return
         }
     }
@@ -445,10 +452,11 @@ final class DictationEngine: ObservableObject {
     private func endRecording(taskID: Int) async {
         guard taskID == activeDictationID else { return }
         guard state == .recording else { return }
-        var audio = recorder.stop()
+        state = .transcribing
         recordingLevel = 0
+        var audio = await recorder.stop().value
         defer { zeroAudioSamples(&audio) }
-        guard !Task.isCancelled else {
+        guard taskID == activeDictationID, !Task.isCancelled else {
             completeDictationIfCurrent(taskID: taskID)
             return
         }
@@ -461,7 +469,6 @@ final class DictationEngine: ObservableObject {
         let duration = Double(audio.count) / 16000.0
         debugLog("[holdtotalk] Captured \(String(format: "%.1f", duration))s of audio")
 
-        state = .transcribing
         do {
             try Task.checkCancellation()
             let transcribeStart = Date()
@@ -499,27 +506,21 @@ final class DictationEngine: ObservableObject {
             try Task.checkCancellation()
             guard taskID == activeDictationID else { return }
             let insertText = finalText + " "
-            let insertBundleID = recordingTargetBundleID
-            let insertPID = recordingTargetAppPID
-            let report = await MainActor.run {
-                TextInserter.insert(
-                    insertText,
-                    targetBundleID: insertBundleID,
-                    targetPID: insertPID
-                )
-            }
-            if report.success && report.confirmed {
-                lastInsertDebug = report.summary
+            let report = TextInserter.insert(
+                insertText,
+                targetBundleID: recordingTargetBundleID,
+                targetPID: recordingTargetAppPID,
+                originalFocus: recordingFocus
+            )
+            lastInsertDebug = report.summary
+            if report.wasDispatched {
                 if cleanupWarning == nil {
                     lastError = nil
                 }
-                debugLog("[holdtotalk] Inserted via \(report.method ?? "unknown").")
+                debugLog("[holdtotalk] \(report.summary)")
             } else {
-                lastInsertDebug = report.summary
-                if let userFacingError = report.userFacingError {
-                    lastError = userFacingError
-                }
-                debugLog("[holdtotalk] Insert unconfirmed. \(report.attempts.joined(separator: " | "))")
+                lastError = report.userFacingError
+                debugLog("[holdtotalk] Insert blocked or failed. \(report.attempts.joined(separator: " | "))")
             }
         } catch is CancellationError {
             if taskID == activeDictationID {
@@ -541,6 +542,7 @@ final class DictationEngine: ObservableObject {
         recordingLevel = 0
         recordingTargetAppPID = nil
         recordingTargetBundleID = nil
+        recordingFocus = nil
         dictationTask = nil
     }
 

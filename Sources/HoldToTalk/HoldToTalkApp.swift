@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ClipboardRestoration.shared.restoreIfUnchanged()
         removeOnboardingRecoveryObservers()
         // Must be synchronous: llama.cpp's Metal backend aborts during static
         // destruction if a context is still alive at exit.
@@ -408,7 +409,7 @@ struct HoldToTalkApp: App {
     private var setupStatusBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Setup Checklist", systemImage: "checklist")
+                Label("Permissions", systemImage: "lock.shield")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("\(missingSetupCount) left")
@@ -435,20 +436,25 @@ struct HoldToTalkApp: App {
             }
 
             if !engine.hasPostEvent {
+                if permissionsLikelyStaleAfterUpdate() {
+                    StalePermissionRecoveryView(maxWidth: nil)
+                }
                 setupActionRow(
-                    title: "Keyboard Access",
-                    subtitle: "Types dictated text into other apps.",
+                    title: PermissionRequirement.keyboardAccess.title,
+                    subtitle: "Types your words into other apps.",
                     icon: "keyboard",
-                    actionTitle: "Enable"
+                    actionTitle: "Open"
                 ) {
-                    _ = requestPostEventAccess()
+                    _ = requestTypingAccess()
                 }
             }
 
             Button {
-                openOnboardingWindow()
+                openWindow(id: "settings")
+                NSApp.activate(ignoringOtherApps: true)
+                NotificationCenter.default.post(name: .showHoldToTalkPermissions, object: nil)
             } label: {
-                Label("Open Full Setup", systemImage: "arrow.right.circle.fill")
+                Label("Review Permissions", systemImage: "lock.shield")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -481,7 +487,11 @@ struct HoldToTalkApp: App {
         if !engine.hasPostEvent {
             return "Keyboard Access is missing."
         }
-        return engine.state == .idle ? "Hold \(hotkeyDisplayName) to dictate." : "Release the hold key to finish."
+        switch engine.state {
+        case .idle: return "Hold \(hotkeyDisplayName) to dictate."
+        case .recording: return "Release the shortcut to finish."
+        case .transcribing: return "Preparing your text…"
+        }
     }
 
     private var missingSetupCount: Int {
@@ -501,8 +511,9 @@ struct HoldToTalkApp: App {
             menuFooter
         }
         .padding(16)
-        .frame(width: 340)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 356)
+        .background(.regularMaterial)
+        .onAppear { engine.refreshPermissionSnapshot() }
     }
 
     private var menuFooter: some View {

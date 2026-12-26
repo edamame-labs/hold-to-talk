@@ -44,34 +44,6 @@ struct OnboardingView: View {
         #endif
     }
 
-    private enum PermissionRequirement: Int, CaseIterable, Identifiable {
-        case microphone
-        case keyboardAccess
-
-        var id: Self { self }
-
-        var icon: String {
-            switch self {
-            case .microphone: "mic.fill"
-            case .keyboardAccess: "keyboard.badge.ellipsis"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .microphone: "Microphone"
-            case .keyboardAccess: "Keyboard Access"
-            }
-        }
-
-        var subtitle: String {
-            switch self {
-            case .microphone: "Records only while you hold the shortcut."
-            case .keyboardAccess: "Inserts dictated text into the app you were using."
-            }
-        }
-    }
-
     private enum SpeechSetupMode: String, CaseIterable, Identifiable {
         case local
         case openAI
@@ -135,7 +107,7 @@ struct OnboardingView: View {
         case 0:
             return 640
         case 1:
-            return 690
+            return 620
         case 2:
             return 680
         case 3:
@@ -417,164 +389,99 @@ struct OnboardingView: View {
         hasMicrophone && hasPostEvent
     }
 
-    private var permissionsGrantedCount: Int {
-        [hasMicrophone, hasPostEvent].filter { $0 }.count
-    }
-
-    private var currentPermission: PermissionRequirement? {
-        PermissionRequirement.allCases.first(where: { !isGranted($0) })
-    }
-
-    private var microphoneActionTitle: String {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .notDetermined: return "Allow Microphone"
-        case .authorized: return "Microphone Granted"
-        case .denied, .restricted: return "Open Microphone Settings"
-        @unknown default: return "Allow Microphone"
-        }
-    }
-
-    private var keyboardAccessActionTitle: String {
-        if hasPostEvent { return "Keyboard Access Granted" }
-        return hasShownPostEventPrompt ? "Open Keyboard Access Settings" : "Allow Keyboard Access"
-    }
-
-    private var keyboardAccessCanUseRelaunchRecovery: Bool {
-        appHasStableCodeIdentity()
+    private var permissionState: PermissionChecklistState {
+        PermissionChecklistState(microphone: hasMicrophone, keyboard: hasPostEvent,
+                                 afterUpdate: permissionsLikelyStaleAfterUpdate())
     }
 
     private var permissionsStep: some View {
-        VStack(spacing: 18) {
-            Text("Permissions")
-                .font(.title2.bold())
+        let state = permissionState
+        let restoring = state.afterUpdate
+        let canResume = restoring && hasAllPermissions &&
+            (!completedOnboardingRequiresLocalModel() || modelManager.isDownloaded)
 
-            Text("Enable the required permissions one at a time. This keeps the macOS prompts clear and predictable.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: onboardingContentWidth)
-
-            if showsStaleUpdateNotice {
-                staleUpdateRecoveryCard
-            }
-
-            permissionsProgressCard
-
-            VStack(spacing: 10) {
-                ForEach(PermissionRequirement.allCases) { permission in
-                    permissionRow(permission)
-                }
-            }
-            .frame(maxWidth: onboardingContentWidth)
-
-            if isRequestingPermissions {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Waiting for macOS permission dialog…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            permissionRecoveryMessage
-
-            if currentPermission == .keyboardAccess && shouldOfferKeyboardAccessRelaunch {
-                VStack(spacing: 8) {
-                    if keyboardAccessCanUseRelaunchRecovery {
-                        Text("If Keyboard Access is already enabled but still looks pending, relaunch Hold to Talk once.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("macOS can keep this permission stale until the app restarts.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Relaunch Hold to Talk") {
-                            relaunchApp()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        if !showsStaleUpdateNotice {
-                            Text("Still pending after a relaunch? Remove Hold To Talk from the Accessibility list with the \u{2212} button, then add it again — re-enabling the existing entry does not always work.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else {
-                        Text("This build is ad-hoc signed, so relaunch may not refresh Keyboard Access after a rebuild.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("If HoldToTalk is enabled in Accessibility but still stays pending, remove it and add it again, or rebuild with a stable signing identity.")
-                            .font(.caption2)
+        return VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 20) {
+                    Image(systemName: hasAllPermissions ? "checkmark.circle.fill" : "slider.horizontal.3")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundStyle(hasAllPermissions ? Color.green : .accentColor)
+                        .frame(width: 64, height: 64)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    VStack(spacing: 7) {
+                        Text(hasAllPermissions ? "You’re all set" : restoring ? "Restore access" : "Set up dictation")
+                            .font(.system(size: 26, weight: .bold))
+                        Text(permissionHint)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    PermissionChecklist(state: state, waiting: isRequestingPermissions,
+                                        keyboardPrompted: hasShownPostEventPrompt, request: requestPermission)
+
+                    if isRequestingPermissions {
+                        ProgressView("Waiting for macOS…").controlSize(.small)
+                    } else if state.next == .keyboardAccess && shouldOfferKeyboardAccessRelaunch {
+                        VStack(spacing: 8) {
+                            Text("If access is on but still pending, reopen Hold To Talk.")
+                                .font(.callout).foregroundStyle(.secondary)
+                            if appHasStableCodeIdentity() {
+                                Button("Reopen Hold To Talk") { relaunchApp() }
+                            }
+                        }
+                    }
+                    if speechSetupMode == .local && modelManager.isDownloading {
+                        ProgressView(value: modelManager.downloadProgress) {
+                            Text("Preparing local dictation")
+                        } currentValueLabel: {
+                            Text(modelManager.downloadProgress, format: .percent.precision(.fractionLength(0)))
+                        }
+                        .font(.caption)
+                    }
                 }
-                .frame(maxWidth: onboardingContentWidth)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 26)
+                .frame(maxWidth: .infinity)
             }
-
+            .scrollBounceBehavior(.basedOnSize)
+            Divider()
             HStack(spacing: 12) {
-                Button("Recheck") {
-                    refreshPermissions()
-                    refocusOnboardingWindow()
+                if !restoring {
+                    Button { step = 0 } label: { Image(systemName: "chevron.left") }
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Back")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-
-                Button("Next: Dictation") {
+                if !hasAllPermissions {
+                    Button("Recheck") { refreshPermissions() }.buttonStyle(.borderless)
+                }
+                #if DEBUG
+                Button("Skip Permissions (Debug)") {
+                    engine.hasMicrophone = true
+                    engine.hasPostEvent = true
                     step = 2
+                }.controlSize(.small)
+                #endif
+                Spacer()
+                Button(canResume ? "Finish" : "Continue") {
+                    refreshPermissions()
+                    guard hasAllPermissions else { return }
+                    if canResume { completeOnboardingAndCloseWindow() } else { step = 2 }
                 }
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonBorderShape(.capsule)
                 .disabled(!hasAllPermissions)
             }
-            .padding(.top, 8)
-
-            if !hasAllPermissions, let currentPermission {
-                Text("Finish \(currentPermission.title) before continuing.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("All required permissions are ready.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            #if DEBUG
-            VStack(spacing: 6) {
-                Text("Debug helper for local permission testing.")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                Button("Skip Permissions (Debug)") {
-                    hasMicrophone = true
-                    hasPostEvent = true
-                    engine.hasPostEvent = true
-                    engine.hasMicrophone = true
-                    step = 2
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            .padding(.top, 4)
-            #endif
+            .controlSize(.large)
+            .padding(20)
         }
-        .padding(32)
-        .frame(maxWidth: onboardingContentWidth + 64)
         .task {
             startLocalModelDownloadIfNeeded(
                 provider: speechSetupMode == .local ? .local : .openAI
             )
             refreshPermissions()
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 refreshPermissions()
             }
         }
@@ -595,113 +502,15 @@ struct OnboardingView: View {
         }
     }
 
-    private var permissionsProgressCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Setup Progress")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(permissionsGrantedCount)/2 granted")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            ProgressView(value: Double(permissionsGrantedCount), total: 2)
-                .progressViewStyle(.linear)
-
-            if speechSetupMode == .local && modelManager.isDownloading {
-                Divider()
-                    .padding(.vertical, 4)
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle")
-                    Text("Preparing local dictation")
-                    Spacer()
-                    Text("\(Int(modelManager.downloadProgress * 100))%")
-                        .monospacedDigit()
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.quaternary)
-        )
-        .frame(maxWidth: onboardingContentWidth)
-    }
-
-    private func permissionRow(_ permission: PermissionRequirement) -> some View {
-        let granted = isGranted(permission)
-        let active = permission == currentPermission
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: granted ? "checkmark.circle.fill" : permission.icon)
-                    .font(.title3)
-                    .foregroundStyle(granted ? .green : (active ? Color.accentColor : .secondary))
-                    .frame(width: 28)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(permission.title)
-                        .font(.headline)
-                    Text(permission.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer()
-
-                Text(granted ? "Granted" : (active ? "Current" : "Next"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(granted ? .green : .secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.quaternary, in: Capsule())
-            }
-
-            if active && !granted {
-                Button(permissionActionTitle(for: permission)) {
-                    requestPermission(permission)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(isRequestingPermissions)
-            }
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(active && !granted ? Color.accentColor.opacity(0.10) : Color.secondary.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(active && !granted ? Color.accentColor.opacity(0.40) : Color.clear)
-        )
-    }
-
-    private var showsStaleUpdateNotice: Bool {
-        permissionsLikelyStaleAfterUpdate() && !hasAllPermissions
-    }
-
-    private var staleUpdateRecoveryCard: some View {
-        StalePermissionRecoveryView(maxWidth: onboardingContentWidth)
-    }
-
-    @ViewBuilder
-    private var permissionRecoveryMessage: some View {
-        if hasAllPermissions {
-            Label("All required permissions are ready.", systemImage: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.green)
-        } else if currentPermission == .keyboardAccess {
-            Text("After enabling Hold To Talk in Accessibility, return here or press Recheck.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: onboardingContentWidth)
+    private var permissionHint: String {
+        switch permissionState.next {
+        case .microphone:
+            return "Allow both permissions so you can dictate into other apps."
+        case .keyboardAccess:
+            if permissionState.repairKeyboard { return "Reconnect this copy of Hold To Talk in System Settings." }
+            return "Turn on Hold To Talk in System Settings. If it’s missing, drag the app into the list or click +."
+        case nil:
+            return "Your microphone and typing access are ready."
         }
     }
 
@@ -1114,24 +923,6 @@ struct OnboardingView: View {
         return false
     }
 
-    private func isGranted(_ permission: PermissionRequirement) -> Bool {
-        switch permission {
-        case .microphone:
-            hasMicrophone
-        case .keyboardAccess:
-            hasPostEvent
-        }
-    }
-
-    private func permissionActionTitle(for permission: PermissionRequirement) -> String {
-        switch permission {
-        case .microphone:
-            microphoneActionTitle
-        case .keyboardAccess:
-            keyboardAccessActionTitle
-        }
-    }
-
     private func requestPermission(_ permission: PermissionRequirement) {
         guard !isRequestingPermissions else { return }
         isRequestingPermissions = true
@@ -1175,12 +966,7 @@ struct OnboardingView: View {
             AVCaptureDevice.requestAccess(for: .audio) { granted in
                 Task { @MainActor in
                     hasMicrophone = granted
-                    if !granted && openSettings {
-                        openSystemSettings("Privacy_Microphone")
-                        scheduleSettingsReturnRefocus()
-                    } else {
-                        self.refocusOnboardingWindow()
-                    }
+                    self.refocusOnboardingWindow()
                     completion?()
                 }
             }
@@ -1202,7 +988,7 @@ struct OnboardingView: View {
 
     @discardableResult
     private func requestPostEventPermission() -> PermissionRequestResult {
-        let result = requestPostEventAccess()
+        let result = requestTypingAccess()
         hasShownPostEventPrompt = true
         refreshPermissions()
         return result

@@ -2,9 +2,12 @@
 
 enum AudioRecorderError: LocalizedError {
     case alreadyRecording
+    case inputUnavailable
 
     var errorDescription: String? {
         switch self {
+        case .inputUnavailable:
+            return "The microphone isn't ready. Check your input device and try again."
         case .alreadyRecording:
             return "Recording is already in progress."
         }
@@ -152,6 +155,32 @@ final class AudioRecorder: @unchecked Sendable {
         }
     }
 
+    static func validInput(sampleRate: Double, channels: AVAudioChannelCount) -> Bool {
+        sampleRate.isFinite && sampleRate >= 1 &&
+            sampleRate <= Double(UInt32.max) / Double(maxRecordingSeconds) && channels > 0
+    }
+
+    // A route change can leave a stale output format even when the hardware
+    // input has no channels. Validate both before calling installTap.
+    private func readyInputFormat() throws -> AVAudioFormat {
+        for attempt in 1...Self.bluetoothStartAttempts {
+            applyPreferredInputDevice()
+            let input = engine.inputNode
+            let hardware = input.inputFormat(forBus: 0)
+            let format = input.outputFormat(forBus: 0)
+            if Self.validInput(sampleRate: hardware.sampleRate, channels: hardware.channelCount),
+               Self.validInput(sampleRate: format.sampleRate, channels: format.channelCount),
+               hardware.sampleRate == format.sampleRate {
+                return format
+            }
+            if attempt < Self.bluetoothStartAttempts {
+                engine.reset()
+                Thread.sleep(forTimeInterval: Self.bluetoothStartRetryDelay)
+            }
+        }
+        throw AudioRecorderError.inputUnavailable
+    }
+
     func start() throws {
         lock.lock()
         if tapInstalled {
@@ -166,9 +195,8 @@ final class AudioRecorder: @unchecked Sendable {
         lock.unlock()
         levelHandler?(0)
 
-        applyPreferredInputDevice()
+        let nativeFormat = try readyInputFormat()
         let input = engine.inputNode
-        let nativeFormat = input.outputFormat(forBus: 0)
         let maxFrames = Int(nativeFormat.sampleRate) * Self.maxRecordingSeconds
 
         input.installTap(onBus: 0, bufferSize: 4096, format: nativeFormat) { [weak self] buffer, _ in
@@ -200,8 +228,8 @@ final class AudioRecorder: @unchecked Sendable {
         do {
             try startEngineAllowingBluetoothToSettle()
         } catch {
-            input.removeTap(onBus: 0)
-            tapInstalled = false
+            // Also dispose of any samples delivered during a failed start.
+            stop(discard: true, rewarm: false)
             throw error
         }
     }
@@ -230,13 +258,28 @@ final class AudioRecorder: @unchecked Sendable {
         throw lastError ?? AudioRecorderError.alreadyRecording
     }
 
-    func stop() -> [Float] {
+    // The tap owns copies. After removal only the background task touches
+    // this batch, even if a new recording starts immediately.
+    struct CapturedAudio: @unchecked Sendable {
+        let buffers: [AVAudioPCMBuffer]
+
+        func processInBackground(discard: Bool) -> Task<[Float], Never> {
+            Task.detached(priority: .userInitiated) {
+                defer { buffers.forEach(AudioRecorder.zeroBuffer) }
+                guard !discard, !buffers.isEmpty else { return [] }
+                return AudioRecorder.resample(buffers: buffers)
+            }
+        }
+    }
+
+    @discardableResult
+    func stop(discard: Bool = false, rewarm: Bool = true) -> Task<[Float], Never> {
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
         engine.stop()
-        if AudioInputDevice.prewarmWouldDegradePlayback(preferredUID: currentPreferredInputUID) {
+        if !rewarm || AudioInputDevice.prewarmWouldDegradePlayback(preferredUID: currentPreferredInputUID) {
             // Let the device close so a Bluetooth headset returns to A2DP
             // between dictations instead of staying in call mode.
             engine.reset()
@@ -260,21 +303,13 @@ final class AudioRecorder: @unchecked Sendable {
         lock.unlock()
         levelHandler?(0)
 
-        guard !captured.isEmpty else { return [] }
-        let result = resample(buffers: captured)
-
-        // Zero audio buffer memory before releasing to prevent recovery from memory dumps.
-        for buf in captured {
-            Self.zeroBuffer(buf)
-        }
-
-        return result
+        return CapturedAudio(buffers: captured).processInBackground(discard: discard)
     }
 
     // MARK: - Resampling
 
     /// Concatenates captured buffers and resamples to 16 kHz mono for speech recognition.
-    private func resample(buffers: [AVAudioPCMBuffer]) -> [Float] {
+    private static func resample(buffers: [AVAudioPCMBuffer]) -> [Float] {
         let srcFormat = buffers[0].format
         let totalFrames = buffers.reduce(0) { $0 + Int($1.frameLength) }
 

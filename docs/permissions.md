@@ -3,7 +3,7 @@
 This app uses two macOS privacy permissions:
 
 1. `Microphone` (`kTCCServiceMicrophone`)
-2. `PostEvent` (`kTCCServicePostEvent`) — appears as "Accessibility" in System Settings
+2. `PostEvent` (`kTCCServicePostEvent`) — appears under Device Control and Data Access on macOS 27, or Accessibility on earlier versions
 
 Hold to Talk does not explicitly request Input Monitoring. Regular hold
 shortcuts are registered with macOS via the system hotkey API. Modifier-only
@@ -15,7 +15,7 @@ Accessibility pane.
 Current checks are done in code (on launch, in onboarding, and when app becomes active):
 
 - Microphone: `AVCaptureDevice.authorizationStatus(for: .audio)`
-- PostEvent (keyboard access): `CGPreflightPostEventAccess()`
+- PostEvent (keyboard access): `CGPreflightPostEventAccess()` or `AXIsProcessTrusted()`
 
 Prompt APIs:
 
@@ -27,23 +27,15 @@ Prompt APIs:
 The app **cannot** silently add itself to PostEvent.
 Only macOS can grant these permissions after user approval in system UI.
 
-So the correct UX is:
+## Granting and restoring access
 
-1. trigger prompt API
-2. open exact System Settings pane if still not granted
-3. poll/re-check state and auto-greenify once macOS applies approval
+Open **Settings → Permissions** in Hold To Talk. Grant Microphone first. For typing access, open System Settings and enable Hold To Talk. If the app is missing, drag the running copy from the floating helper into the list or click **+** and select it in Applications. The helper disappears when access is detected or you leave System Settings.
 
-## Why PostEvent Instead of Accessibility
+If an upgrade leaves the old copy enabled but access is still pending, remove its entry with **−**, add the current copy and enable it. Return to Hold To Talk to recheck. If necessary, reopen the app.
 
-macOS has three separate TCC services under the "Accessibility" umbrella:
+## Insertion checks
 
-- **Accessibility** (`kTCCServiceAccessibility`): Full AXUIElement access. NOT sandbox-compatible.
-- **PostEvent** (`kTCCServicePostEvent`): CGEvent posting (keyboard simulation). Sandbox-compatible.
-- **ListenEvent** (`kTCCServiceListenEvent`): CGEventTap monitoring. Sandbox-compatible, but not used by Hold to Talk.
-
-This app only needs PostEvent to type dictated text via CGEvent keyboard simulation.
-It does NOT use the Accessibility framework (AXUIElement APIs), which would
-violate App Store guideline 2.4.5.
+The app uses PostEvent to send text. When Accessibility is available, it also checks the identity of the focused window and element and the element’s secure text field subrole. It does not read field contents. Where those identities are unavailable, the app checks the target process, bundle and system secure input state.
 
 ## Clean User Test (from scratch)
 
@@ -56,7 +48,7 @@ Use this sequence to test onboarding exactly as a first-time user:
    - If `/Applications/Hold To Talk.app` is admin-owned: `sudo APP_USER=$USER bash scripts/reset-fresh-test.sh --yes`
    - If the sandbox container under `~/Library/Containers/com.holdtotalk.app` survives with `Operation not permitted`, grant Full Disk Access to your terminal app and rerun
 2. Install app into `/Applications`:
-   - `make install`
+   - Use a signed release or `SIGNING_IDENTITY="Developer ID Application: …" make install` with the matching team.
 3. Launch from `/Applications/Hold To Talk.app`
 
 ## Reset Commands

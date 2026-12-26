@@ -59,7 +59,7 @@ brew install edamame-labs/tap/holdtotalk
 
 On first launch, Hold to Talk guides you through:
 
-1. Granting **Microphone** and **Accessibility** permissions
+1. Granting **Microphone** and **Accessibility** (called **Device Control and Data Access** on macOS 27)
 2. Downloading the Parakeet TDT speech model, or connecting your own API key as a fallback
 3. Choosing your hotkey
 
@@ -164,6 +164,10 @@ Dependencies: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (speech recog
 This combination lets the app focus on UX (hotkey management, text insertion, recording HUD) while sherpa-onnx handles the entire audio-to-text pipeline locally.
 
 ## Permissions
+
+Open **Hold To Talk → Settings → Permissions** to check access. Allow the microphone first, then open System Settings for typing access. On macOS 27, look for **Device Control and Data Access**. Earlier versions call this **Accessibility**.
+
+If Hold To Talk is missing from the list, drag the app from the floating helper or use **+** and choose the copy in Applications. If access still shows as pending after an update, remove the old entry with **−**, add the current app, and turn it on. Return to Hold To Talk to check both permissions.
 
 macOS will prompt for:
 - **Microphone** — recording audio

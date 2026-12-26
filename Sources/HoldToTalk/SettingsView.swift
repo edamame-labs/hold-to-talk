@@ -2,6 +2,10 @@ import SwiftUI
 import ServiceManagement
 import AVFoundation
 
+extension Notification.Name {
+    static let showHoldToTalkPermissions = Notification.Name("HoldToTalk.showPermissions")
+}
+
 struct SettingsView: View {
     @ObservedObject var engine: DictationEngine
     @ObservedObject var modelManager: ModelManager
@@ -10,10 +14,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var launchAtLogin: Bool = UserDefaults.standard.bool(forKey: launchAtLoginDefaultsKey)
-    @State private var isRunningEnvironmentFix = false
-    @State private var pendingFixKeyboardAccess = false
+    @State private var waitingForMicrophone = false
+    @AppStorage(postEventPromptedDefaultsKey) private var keyboardPrompted = false
     @State private var availableInputs: [AudioInputDeviceInfo] = []
-    @State private var diagnosticsMessage: String?
     @State private var selectedSection: SettingsSection = .general
     @AppStorage(diagnosticLoggingEnabledDefaultsKey) private var diagnosticLoggingEnabled = false
     @AppStorage(openaiAPIKeySavedDefaultsKey) private var hasSavedOpenAIKey = false
@@ -25,13 +28,14 @@ struct SettingsView: View {
     private var activeTranscriptionProfile: TranscriptionProfile {
         TranscriptionProfile(rawValue: engine.transcriptionProfile) ?? .balanced
     }
-    private var allChecksHealthy: Bool {
-        let modelOK = modelManager.isDownloaded || engine.resolvedTranscriptionProvider != .local
-        return engine.hasMicrophone && engine.hasPostEvent && modelOK
+    private var permissionState: PermissionChecklistState {
+        PermissionChecklistState(microphone: engine.hasMicrophone, keyboard: engine.hasPostEvent,
+                                 afterUpdate: permissionsLikelyStaleAfterUpdate())
     }
 
     private enum SettingsSection: String, CaseIterable, Identifiable {
         case general
+        case permissions
         case dictation
         case cleanup
         case connections
@@ -41,6 +45,7 @@ struct SettingsView: View {
 
         var title: String {
             switch self {
+            case .permissions: return "Permissions"
             case .general: return "General"
             case .dictation: return "Dictation"
             case .cleanup: return "Cleanup"
@@ -51,6 +56,7 @@ struct SettingsView: View {
 
         var icon: String {
             switch self {
+            case .permissions: return "lock.shield"
             case .general: return "gearshape"
             case .dictation: return "waveform"
             case .cleanup: return "sparkles"
@@ -78,47 +84,34 @@ struct SettingsView: View {
         .onAppear {
             modelManager.refreshDownloadStatus()
             refreshPermissionSnapshot()
+            if permissionState.next != nil { selectedSection = .permissions }
             if TranscriptionProfile(rawValue: engine.transcriptionProfile) == nil {
                 engine.transcriptionProfile = TranscriptionProfile.balanced.rawValue
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .showHoldToTalkPermissions)) { _ in
+            selectedSection = .permissions
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissionSnapshot()
-            continueGuidedFixIfNeeded()
         }
     }
 
     private var settingsSidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(SettingsSection.allCases) { section in
-                Button {
-                    selectedSection = section
-                } label: {
-                    Label(section.title, systemImage: section.icon)
-                        .font(.body)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
-                        .background(
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(selectedSection == section ? Color.accentColor.opacity(0.16) : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedSection == section ? Color.accentColor : Color.primary)
-            }
-
-            Spacer()
+        List(SettingsSection.allCases, selection: $selectedSection) { section in
+            Label(section.title, systemImage: section.icon)
+                .badge(section == .permissions && permissionState.next != nil ? "!" : nil)
+                .tag(section)
         }
-        .padding(12)
-        .frame(width: 170)
-        .background(Color.secondary.opacity(0.08))
+        .listStyle(.sidebar)
+        .frame(width: 176)
     }
 
     @ViewBuilder
     private var selectedSettingsContent: some View {
         switch selectedSection {
+        case .permissions:
+            permissionsSection
         case .general:
             generalSection
             hotkeySection
@@ -151,9 +144,9 @@ struct SettingsView: View {
             .frame(width: 42, height: 42)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Hold to Talk")
+                Text(selectedSection.title)
                     .font(.title2.bold())
-                Text("Dictation and cleanup are configured separately.")
+                Text("Hold To Talk · \(currentAppShortVersion())")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -710,25 +703,45 @@ struct SettingsView: View {
         }
     }
 
+    private var permissionsSection: some View {
+        Section {
+            PermissionChecklist(state: permissionState, waiting: waitingForMicrophone,
+                                keyboardPrompted: keyboardPrompted) { item in
+                switch item {
+                case .microphone:
+                    waitingForMicrophone = true
+                    requestMicrophonePermission(openSettings: true) {
+                        waitingForMicrophone = false
+                        refreshPermissionSnapshot()
+                    }
+                case .keyboardAccess:
+                    _ = requestTypingAccess()
+                    refreshPermissionSnapshot()
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    refreshPermissionSnapshot()
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            if permissionState.next == .keyboardAccess && !permissionState.repairKeyboard {
+                helperText("In System Settings, turn on Hold To Talk. If it’s missing, drag the app into the list or use the + button.")
+            }
+            HStack {
+                Button("Recheck") { refreshPermissionSnapshot() }
+                if permissionState.next == .keyboardAccess && keyboardPrompted && appHasStableCodeIdentity() {
+                    Button("Reopen Hold To Talk") { relaunchApp() }
+                }
+            }
+        }
+    }
+
     private var diagnosticsSection: some View {
         Section("Diagnostics") {
-            if permissionsLikelyStaleAfterUpdate(), !engine.hasPostEvent || !engine.hasMicrophone {
-                StalePermissionRecoveryView(maxWidth: nil)
-                    .padding(.vertical, 4)
+            if permissionState.next != nil {
+                Button("Review Permissions") { selectedSection = .permissions }
             }
-
-            helperText("Use this tab when something is not recording, transcribing, or inserting text.")
-
-            statusRow(
-                title: "Microphone",
-                ok: engine.hasMicrophone,
-                details: engine.hasMicrophone ? "Granted" : "Needed to record your voice"
-            )
-            statusRow(
-                title: "Keyboard Access",
-                ok: engine.hasPostEvent,
-                details: engine.hasPostEvent ? "Granted" : "Needed to type text into other apps"
-            )
             statusRow(
                 title: "Speech model",
                 ok: modelManager.isDownloaded || engine.resolvedTranscriptionProvider != .local,
@@ -755,20 +768,9 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            if let diagnosticsMessage {
-                Text(diagnosticsMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Button(allChecksHealthy ? "Environment Healthy" : "Repair Missing Setup") {
-                runGuidedEnvironmentFix()
-            }
-            .disabled(isRunningEnvironmentFix || allChecksHealthy)
-
-            if isRunningEnvironmentFix {
-                ProgressView()
-                    .controlSize(.small)
+            if engine.resolvedTranscriptionProvider == .local && !modelManager.isDownloaded {
+                Button("Download Speech Model") { modelManager.download() }
+                    .disabled(modelManager.isDownloading)
             }
         }
     }
@@ -876,63 +878,6 @@ struct SettingsView: View {
         engine.refreshPermissionSnapshot()
     }
 
-    private func runGuidedEnvironmentFix() {
-        isRunningEnvironmentFix = true
-        pendingFixKeyboardAccess = false
-        diagnosticsMessage = nil
-
-        refreshPermissionSnapshot()
-
-        requestMicrophonePermission(openSettings: true) {
-            Task { @MainActor in
-                refreshPermissionSnapshot()
-                continueAfterMicrophoneFix()
-            }
-        }
-    }
-
-    private func continueAfterMicrophoneFix() {
-        guard engine.hasMicrophone else {
-            diagnosticsMessage = "Enable Microphone access in System Settings, then return here."
-            isRunningEnvironmentFix = false
-            return
-        }
-
-        _ = requestPostEventPermission()
-        refreshPermissionSnapshot()
-        if !engine.hasPostEvent {
-            pendingFixKeyboardAccess = true
-            diagnosticsMessage = "Enable Keyboard Access, then return to Hold to Talk."
-            isRunningEnvironmentFix = false
-            return
-        }
-
-        finishGuidedEnvironmentFix()
-    }
-
-    private func continueGuidedFixIfNeeded() {
-        guard pendingFixKeyboardAccess else { return }
-        guard engine.hasPostEvent else { return }
-
-        pendingFixKeyboardAccess = false
-        finishGuidedEnvironmentFix()
-    }
-
-    private func finishGuidedEnvironmentFix() {
-        refreshPermissionSnapshot()
-
-        if !modelManager.isDownloaded && !modelManager.isDownloading {
-            modelManager.download()
-            diagnosticsMessage = "Downloading \(SpeechModelInfo.displayName)…"
-        } else if modelManager.isDownloading {
-            diagnosticsMessage = "Downloading \(SpeechModelInfo.displayName)…"
-        } else {
-            diagnosticsMessage = "Environment is healthy."
-        }
-
-        isRunningEnvironmentFix = false
-    }
-
     private func requestMicrophonePermission(
         openSettings: Bool,
         completion: @escaping @MainActor @Sendable () -> Void
@@ -954,11 +899,6 @@ struct SettingsView: View {
         @unknown default:
             completion()
         }
-    }
-
-    @discardableResult
-    private func requestPostEventPermission() -> PermissionRequestResult {
-        requestPostEventAccess()
     }
 
     private func textCleanupUnavailableReason(_ availability: TextCleanupAvailability) -> String {
