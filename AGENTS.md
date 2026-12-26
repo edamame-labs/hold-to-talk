@@ -158,7 +158,8 @@ python3 evaluation/evaluate.py report
 ## CI and release
 
 - `.github/workflows/build.yml`: push/PR to `main` — setup, `swift test`, `APP_STORE=1 make build`, direct `make build`.
-- `.github/workflows/release.yml`: tag/workflow direct release — tests, version stamp, Developer ID cert import, `make release`, GitHub Release artifacts, Homebrew tap update, Sparkle appcast, release metadata committed back to `main`.
+- `.github/workflows/release.yml` runs tests, signs and notarizes direct releases, publishes GitHub assets and commits Sparkle metadata to `main`.
+- `.github/workflows/homebrew.yml` updates the tap after a successful Release run. Retry from `main` with `gh workflow run homebrew.yml --ref main`. The Edamame Hold To Talk Releases app trusts this workflow path and branch via GitHub workload federation. Update its policy before renaming the workflow. No personal token is needed.
 - `.github/workflows/release-appstore.yml`: manual — App Store signing/profile, `.pkg`, upload via `xcrun altool`.
 
 Caution: the repo slug appears as both `hold-to-talk` and `holdtotalk` in README/templates. Verify actual URLs before editing release automation.
