@@ -21,14 +21,17 @@ jobs:
         run: make setup
 
       - name: Resolve release metadata
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            VERSION="${{ inputs.version }}"
-            RELEASE_TAG="v${{ inputs.version }}"
+            VERSION="$REQUESTED_VERSION"
+            RELEASE_TAG="v$VERSION"
           else
             VERSION="${GITHUB_REF_NAME#v}"
             RELEASE_TAG="${GITHUB_REF_NAME}"
           fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
@@ -71,7 +74,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
+          expected="Developer ID Application: Edamame Labs LLC ($APPLE_TEAM_ID)"
+          if [[ -z "$APPLE_TEAM_ID" ]] || ! grep -Fixq "$expected" <<<"$SIGNING_IDENTITY"; then
+            echo "Configure the Edamame Labs LLC Developer ID Application identity before releasing."
+            exit 1
+          fi
           make release
+          bash scripts/verify-company-signature.sh ".build/Hold To Talk.app"
 
       - name: Verify release artifacts
         run: ls -lah dist
@@ -79,10 +88,18 @@ jobs:
       - name: Create fixed-name DMG for stable download URL
         run: cp "dist/HoldToTalk-v${VERSION}.dmg" dist/HoldToTalk.dmg
 
+      - name: Prepare release notes
+        run: |
+          notes=".github/release-notes/${VERSION}.md"
+          if [[ -f "$notes" ]]; then
+            echo "RELEASE_NOTES_PATH=$notes" >> "$GITHUB_ENV"
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          body_path: ${{ env.RELEASE_NOTES_PATH }}
           files: |
             dist/HoldToTalk-v*.zip
             dist/HoldToTalk-v*.dmg
